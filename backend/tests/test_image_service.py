@@ -390,3 +390,67 @@ def test_label_fallback_page_and_image_id():
     assert image_service.image_node_label(meta, 0) == "第3页图片#0"
     meta2 = {"image_id": "img_x", "caption_raw": "", "page_idx": None, "final_text": "t", "status": "ok"}
     assert image_service.image_node_label(meta2, 1) == "img_x"
+
+
+def test_describe_budget_exhausted_falls_back_to_ocr(monkeypatch):
+    from app.services import image_describer, image_ocr
+
+    async def fake_route(*args, **kwargs):
+        return image_router.RouteDecision(
+            decision="describe", confidence=0.9, image_kind="chart", reason="chart", model="vlm", latency_ms=10
+        )
+
+    monkeypatch.setattr(image_router, "route", fake_route)
+    monkeypatch.setattr(
+        image_ocr,
+        "run",
+        lambda _bytes: image_ocr.OcrResult(text="OCR 兜底识别文字", avg_confidence=0.88, status="ok"),
+    )
+
+    content_list = [{"type": "image", "img_path": "images/chart.png", "page_idx": 0}]
+    zip_bytes = _make_zip({"images/chart.png": _png_bytes(240, 180)})
+    budget = image_service._VlmBudget(1)  # 仅够 route 消耗，describe 将触发 skipped
+    assets = image_asset_service.ensure_zip_assets(DOC_ID, content_list, zip_bytes)
+    meta = asyncio.run(
+        image_service._process_one(
+            doc_id=DOC_ID,
+            seq=0,
+            block=content_list[0],
+            content_list=content_list,
+            assets=assets,
+            vlm_key="fake-vlm-key",
+            budget=budget,
+        )
+    )
+    assert meta["status"] == "ok"
+    assert meta["final_kind"] == "ocr_text"
+    assert meta["final_text"] == "OCR 兜底识别文字"
+    assert meta["route"]["fallback"] is True
+
+
+def test_describe_failed_without_caption_marks_failed(monkeypatch):
+    from app.services import image_describer, image_ocr
+
+    async def fake_route(*args, **kwargs):
+        return image_router.RouteDecision(
+            decision="describe", confidence=0.9, image_kind="photo", reason="photo", model="vlm", latency_ms=10
+        )
+
+    async def fake_describe(*args, **kwargs):
+        return image_describer.DescriptionResult(status="failed", error="VLM HTTP 502")
+
+    monkeypatch.setattr(image_router, "route", fake_route)
+    monkeypatch.setattr(image_describer, "describe", fake_describe)
+    monkeypatch.setattr(
+        image_ocr,
+        "run",
+        lambda _bytes: image_ocr.OcrResult(status="failed", error="ocr unavailable"),
+    )
+
+    content_list = [{"type": "image", "img_path": "images/photo.png", "page_idx": 0}]
+    zip_bytes = _make_zip({"images/photo.png": _png_bytes(240, 180)})
+    metas = asyncio.run(image_service.process_images(DOC_ID, content_list, zip_bytes, "fake-vlm-key"))
+    assert len(metas) == 1
+    assert metas[0]["status"] == "failed"
+    assert metas[0]["final_kind"] == "empty"
+    assert "502" in (metas[0]["error"] or "")
