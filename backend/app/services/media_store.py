@@ -53,19 +53,27 @@ def write_manifest(doc_id: str, tables: list[str], images: list[str]) -> None:
 def _load_table_brief(doc_id: str, table_id: str) -> str:
     p = table_json_path(doc_id, table_id)
     if not p.exists():
-        return ""
+        return f"[表格 {table_id}]"
     try:
         rec = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
-        return ""
+        return f"[表格 {table_id}]"
     summary = rec.get("summary") or rec.get("llm_summary") or ""
+    caption = rec.get("caption") or ""
     headers = rec.get("headers") or []
     rows = rec.get("rows") or []
     parts = [f"[表格 {table_id}]"]
+    if caption:
+        parts.append(f"标题: {caption}")
     if summary:
         parts.append(f"摘要: {summary}")
     if headers:
-        parts.append("表头: " + " | ".join(str(h) for h in headers))
+        if all(isinstance(h, (list, tuple, dict)) for h in headers):
+            for header_row in headers:
+                cells = header_row if isinstance(header_row, (list, tuple)) else list(header_row.values())
+                parts.append("表头: " + " | ".join(str(c) for c in cells))
+        else:
+            parts.append("表头: " + " | ".join(str(h) for h in headers))
     for row in rows[:8]:
         cells = row if isinstance(row, list) else list(row.values()) if isinstance(row, dict) else [row]
         parts.append(" | ".join(str(c) for c in cells))
@@ -82,12 +90,22 @@ def _load_image_brief(doc_id: str, image_id: str) -> str:
         meta = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return f"[图片 {image_id}]"
-    final = meta.get("final_text") or meta.get("ocr_text") or meta.get("description") or meta.get("caption") or ""
-    caption = meta.get("caption") or ""
+    ocr_block = meta.get("ocr") if isinstance(meta.get("ocr"), dict) else {}
+    desc_block = meta.get("describe") if isinstance(meta.get("describe"), dict) else {}
+    caption = meta.get("caption_raw") or meta.get("caption") or ""
+    final = (
+        meta.get("final_text")
+        or ocr_block.get("text")
+        or desc_block.get("text")
+        or meta.get("ocr_text")
+        or meta.get("description")
+        or caption
+        or ""
+    )
     parts = [f"[图片 {image_id}]"]
     if caption:
         parts.append(f"图注: {caption}")
-    if final:
+    if final and final != caption:
         parts.append(f"内容: {final[:400]}")
     return " ".join(parts) if len(parts) > 1 else parts[0]
 
