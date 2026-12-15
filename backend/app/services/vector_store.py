@@ -17,6 +17,11 @@ logger = logging.getLogger(__name__)
 COLLECTION = "doc_chunks"
 
 
+def _quote_literal(value: str) -> str:
+    escaped = str(value).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
 class VectorStore:
     def __init__(self) -> None:
         self._client = None
@@ -76,7 +81,7 @@ class VectorStore:
                 "media_refs": json.dumps(chunk.get("media_refs") or [], ensure_ascii=False)[:1900],
                 "vector": vec,
             })
-        client.delete(COLLECTION, filter=f'doc_id == "{doc_id}"')
+        client.delete(COLLECTION, filter=f"doc_id == {_quote_literal(doc_id)}")
         client.insert(COLLECTION, rows)
         return len(rows)
 
@@ -90,12 +95,14 @@ class VectorStore:
     ) -> list[dict]:
         if not query_vector:
             return []
+        if doc_ids is not None and len(doc_ids) == 0:
+            return []
         client = self._connect()
         if not client.has_collection(COLLECTION):
             return []
-        filters = [f'owner_id == "{owner_id}"']
-        if doc_ids:
-            ids = ", ".join(f'"{d}"' for d in doc_ids)
+        filters = [f"owner_id == {_quote_literal(owner_id)}"]
+        if doc_ids is not None:
+            ids = ", ".join(_quote_literal(d) for d in doc_ids)
             filters.append(f"doc_id in [{ids}]")
         expr = " and ".join(filters)
         output_fields = ["doc_id", "chunk_id", "text", "page_idx", "media_refs"]
@@ -110,13 +117,18 @@ class VectorStore:
         results: list[dict] = []
         for hit in (res[0] if res else []):
             entity = hit.get("entity") or {}
+            score = hit.get("distance")
+            if score is None:
+                score = hit.get("score")
+            if score is None:
+                score = 0.0
             results.append({
                 "chunk_id": entity.get("chunk_id"),
                 "doc_id": entity.get("doc_id"),
                 "text": entity.get("text") or "",
-                "page_idx": entity.get("page_idx") or 0,
+                "page_idx": 0 if entity.get("page_idx") is None else entity.get("page_idx"),
                 "media_refs": json.loads(entity.get("media_refs") or "[]"),
-                "score": hit.get("distance") or hit.get("score") or 0.0,
+                "score": score,
                 "source": "vector",
             })
         return results
@@ -124,7 +136,7 @@ class VectorStore:
     def delete_doc(self, doc_id: str) -> None:
         client = self._connect()
         if client.has_collection(COLLECTION):
-            client.delete(COLLECTION, filter=f'doc_id == "{doc_id}"')
+            client.delete(COLLECTION, filter=f"doc_id == {_quote_literal(doc_id)}")
 
 
 vector_store = VectorStore()
