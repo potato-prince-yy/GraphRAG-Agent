@@ -82,6 +82,7 @@ async def start_index_task(db: AsyncSession, doc_id: str, owner_id: str) -> Inde
     if doc.status == "indexing":
         raise ValueError("5003:文档正在索引中")
     doc.status = "indexing"
+    doc.error_message = None
     stages = [{"name": s["name"], "label": s["label"], "status": "pending", "progress": 0} for s in STAGES]
     task = IndexTask(task_id=str(uuid.uuid4()), doc_id=doc_id, status="indexing", progress=0, stages_json=json.dumps(stages, ensure_ascii=False))
     db.add(task)
@@ -302,6 +303,7 @@ async def _run_pipeline(doc_id: str, task_id: str, original_name: str, file_path
                 markdown_text = plain_text
             if use_llm and markdown_text:
                 md_path = Path(settings.CHUNKS_DIR) / f"{doc_id}.md"
+                md_path.parent.mkdir(parents=True, exist_ok=True)
                 md_path.write_text(markdown_text, encoding="utf-8")
             await asyncio.sleep(random.uniform(0.1, 0.3))
             if not await _advance_stage(db, task_id, 1):
@@ -375,6 +377,7 @@ async def _run_pipeline(doc_id: str, task_id: str, original_name: str, file_path
                     if table_records or image_metas or content_list:
                         kg = media_store.ensure_document_node(kg, doc_id, original_name)
 
+            _kg_path(doc_id).parent.mkdir(parents=True, exist_ok=True)
             _kg_path(doc_id).write_text(json.dumps(kg, ensure_ascii=False, indent=2), encoding="utf-8")
             if not await _advance_stage(db, task_id, 3):
                 if _is_cancelled(task_id):
@@ -413,6 +416,7 @@ async def _run_pipeline(doc_id: str, task_id: str, original_name: str, file_path
         node_count = 0
         if doc:
             doc.status = "indexed"
+            doc.error_message = None
             doc.node_count = len(kg["nodes"])
             doc.edge_count = len(kg["edges"])
             node_count = doc.node_count
