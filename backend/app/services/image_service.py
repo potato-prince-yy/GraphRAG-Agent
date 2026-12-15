@@ -222,13 +222,13 @@ async def _process_one(
         desc_result = await _run_describe(
             vlm_bytes, caption_raw, page_context, vlm_key, budget
         )
-        if desc_result.status == "failed" and vlm_key is None:
-            # 无 VLM Key 的启发式 describe：改跑 OCR
+        if (desc_result.status == "failed" and vlm_key is None) or desc_result.status == "skipped":
+            # 无 VLM Key 或 VLM 预算耗尽时改跑本地 OCR 降级
             ocr_result = image_ocr.run(image_bytes)
             route_decision.fallback = True
-        elif desc_result.status == "failed":
-            # 描述失败 → 回退 caption（§8.3）
-            pass
+        if desc_result.status != "ok" and ocr_result.status != "ok" and not caption_raw:
+            status = "failed"
+            error = desc_result.error or ocr_result.error or "图片描述失败且无 caption"
 
     final_text, final_kind, text_fallback = image_meta.assemble_final_text(
         image_ocr.to_meta_block(ocr_result),
