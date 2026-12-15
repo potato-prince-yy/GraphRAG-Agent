@@ -22,8 +22,13 @@ async def query(body: QARequest, user: User = Depends(get_current_user), db: Asy
     try:
         result = await qa_service.qa_sync(db, body.doc_id, body.question, user.user_id, mode)
     except ValueError as e:
-        code, msg = str(e).split(":", 1)
-        raise HTTPException(400, {"code": int(code), "msg": msg})
+        raw = str(e)
+        if ":" in raw and raw.split(":", 1)[0].isdigit():
+            code_str, msg = raw.split(":", 1)
+            code = int(code_str)
+            status = 428 if code == 4281 else 400
+            raise HTTPException(status, {"code": code, "msg": msg})
+        raise HTTPException(400, {"code": 4001, "msg": raw})
     return Resp.ok(result)
 
 @router.post("/api/v2/qa/kb-query")

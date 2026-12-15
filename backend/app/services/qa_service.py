@@ -341,6 +341,20 @@ def _mock_answer(question: str, kg: dict) -> str:
         return f"{name} 毕业于 **{sch}**，计算机科学专业，硕士学历。"
     return f"根据知识图谱对 **{name}** 的分析：\n\n- **核心技能**：{skill_str}\n- **工作经历**：{company['label'] if company else '详见文档'}\n- **教育背景**：{school['label'] if school else '详见文档'}\n\n如需了解更具体信息，请提出针对性问题。"
 
+async def _resolve_deepseek_key(db: AsyncSession, user_id: str) -> str | None:
+    """Resolve verified DeepSeek key; allow missing key in mock mode, else raise coded ValueError."""
+    key = await key_vault_service.get_verified_secret_or_none(db, user_id, "deepseek")
+    if not settings.MOCK_EXTERNAL_SERVICES and not key:
+        raise ValueError("4281:缺少已验证的 deepseek API Key")
+    return key
+
+
+def _sse_value_error(exc: ValueError) -> str:
+    code_str, _, msg = str(exc).partition(":")
+    code = int(code_str) if code_str.isdigit() and msg else 4281
+    return f"event: error\ndata: {json.dumps({'code': code, 'msg': msg or code_str}, ensure_ascii=False)}\n\n"
+
+
 async def qa_stream(db: AsyncSession, doc_id: str, question: str, user_id: str, retrieval_mode: str = "kg_only") -> AsyncGenerator[str, None]:
     result = await db.execute(select(Document).where(Document.doc_id == doc_id))
     doc = result.scalar_one_or_none()
@@ -362,8 +376,12 @@ async def qa_stream(db: AsyncSession, doc_id: str, question: str, user_id: str, 
             kg, _load_chunks(doc_id), question, mode_used, doc_id=doc_id, doc_title=doc_title
         )
 
-    deepseek_key = await key_vault_service.get_verified_secret(db, user_id, "deepseek")
-    if not settings.MOCK_EXTERNAL_SERVICES and llm_client.llm_available(deepseek_key):
+    try:
+        deepseek_key = await _resolve_deepseek_key(db, user_id)
+    except ValueError as e:
+        yield _sse_value_error(e)
+        return
+    if not settings.MOCK_EXTERNAL_SERVICES and deepseek_key and llm_client.llm_available(deepseek_key):
         messages = [
             {"role": "system", "content": _system_prompt_for_mode(mode_used)},
             {"role": "user", "content": f"{context}\n\n用户问题: {question}"},
@@ -430,8 +448,8 @@ async def qa_sync(db: AsyncSession, doc_id: str, question: str, user_id: str, re
             kg, _load_chunks(doc_id), question, mode_used, doc_id=doc_id, doc_title=doc_title
         )
 
-    deepseek_key = await key_vault_service.get_verified_secret(db, user_id, "deepseek")
-    if not settings.MOCK_EXTERNAL_SERVICES and llm_client.llm_available(deepseek_key):
+    deepseek_key = await _resolve_deepseek_key(db, user_id)
+    if not settings.MOCK_EXTERNAL_SERVICES and deepseek_key and llm_client.llm_available(deepseek_key):
         messages = [
             {"role": "system", "content": _system_prompt_for_mode(mode_used)},
             {"role": "user", "content": f"{context}\n\n用户问题: {question}"},
@@ -467,7 +485,11 @@ async def qa_sync(db: AsyncSession, doc_id: str, question: str, user_id: str, re
 
 async def kb_qa_stream(db: AsyncSession, kb_id: str, doc_ids: list[str], question: str, user_id: str, retrieval_mode: str = "auto") -> AsyncGenerator[str, None]:
     query_id = str(uuid.uuid4())
-    deepseek_key = await key_vault_service.get_verified_secret(db, user_id, "deepseek")
+    try:
+        deepseek_key = await _resolve_deepseek_key(db, user_id)
+    except ValueError as e:
+        yield _sse_value_error(e)
+        return
 
     contexts: list[str] = []
     sources: list[dict] = []
@@ -505,7 +527,7 @@ async def kb_qa_stream(db: AsyncSession, kb_id: str, doc_ids: list[str], questio
                     "page": 1, "excerpt": node_txt, "snippet": node_txt,
                 })
 
-    if not settings.MOCK_EXTERNAL_SERVICES and llm_client.llm_available(deepseek_key):
+    if not settings.MOCK_EXTERNAL_SERVICES and deepseek_key and llm_client.llm_available(deepseek_key):
         combined_context = "\n\n".join(contexts) if contexts else "未找到相关文档内容。"
         messages = [
             {"role": "system", "content": _KB_QA_SYSTEM_PROMPT},
