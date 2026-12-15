@@ -1,5 +1,6 @@
 """文档解析服务 — 将上传的原始文件提取为纯文本，供 KG 抽取和问答使用"""
 import re
+from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -82,6 +83,8 @@ def chunk_text(text: str, chunk_size: int = 1200, overlap: int = 150) -> list[st
     text = text.strip()
     if not text:
         return []
+    chunk_size = max(1, chunk_size)
+    overlap = max(0, min(overlap, chunk_size - 1))
     chunks = []
     start = 0
     n = len(text)
@@ -93,22 +96,23 @@ def chunk_text(text: str, chunk_size: int = 1200, overlap: int = 150) -> list[st
         chunks.append(text[start:end])
         if end >= n:
             break
-        start = max(0, end - overlap)
-        # overlap 也不能切开占位符：若 start 落在占位符内则后移
-        for m in _PLACEHOLDER_ANY_RE.finditer(text[max(0, start - 32) : min(n, start + 32)]):
-            abs_start = max(0, start - 32) + m.start()
-            abs_end = max(0, start - 32) + m.end()
-            if abs_start < start < abs_end:
-                start = abs_end
+        next_start = max(0, end - overlap)
+        # overlap 也不能切开占位符：若 next_start 落在占位符内则后移
+        for m in _PLACEHOLDER_ANY_RE.finditer(text[max(0, next_start - 32) : min(n, next_start + 32)]):
+            abs_start = max(0, next_start - 32) + m.start()
+            abs_end = max(0, next_start - 32) + m.end()
+            if abs_start < next_start < abs_end:
+                next_start = abs_end
                 break
+        start = next_start if next_start > start else end
     return chunks
 
 
 # ── MinerU content_list 结构化解析 ─────────────────────────────────────────
 
 _SKIP_BLOCK_TYPES = {"image", "equation", "interline_equation"}
-_PLACEHOLDER_LINE_RE = re.compile(r"^\s*\{\{(TABLE|IMAGE):([a-z0-9_]+)\}\}\s*$")
-_PLACEHOLDER_ANY_RE = re.compile(r"\{\{(TABLE|IMAGE):([a-z0-9_]+)\}\}")
+_PLACEHOLDER_LINE_RE = re.compile(r"^\s*\{\{(TABLE|IMAGE):([A-Za-z0-9_-]+)\}\}\s*$")
+_PLACEHOLDER_ANY_RE = re.compile(r"\{\{(TABLE|IMAGE):([A-Za-z0-9_-]+)\}\}")
 
 
 def extract_media_refs(text: str) -> list[str]:
@@ -180,6 +184,7 @@ def _html_table_to_md(html_content: str, caption: str = "") -> str:
             self.current_cell: list[str] = []
 
         def handle_starttag(self, tag, attrs):
+            attr = {k: (v or "") for k, v in attrs}
             if tag == "table":
                 self.in_table = True
             elif tag == "tr" and self.in_table:
@@ -188,6 +193,10 @@ def _html_table_to_md(html_content: str, caption: str = "") -> str:
             elif tag in ("th", "td") and self.in_row:
                 self.in_cell = True
                 self.current_cell = []
+                try:
+                    self._colspan = max(1, int(attr.get("colspan") or 1))
+                except (TypeError, ValueError):
+                    self._colspan = 1
 
         def handle_endtag(self, tag):
             if tag == "table":
@@ -198,7 +207,12 @@ def _html_table_to_md(html_content: str, caption: str = "") -> str:
                     self.rows.append(self.current_row)
             elif tag in ("th", "td") and self.in_cell:
                 self.in_cell = False
-                self.current_row.append("".join(self.current_cell).strip())
+                text = unescape("".join(self.current_cell)).replace("\xa0", " ")
+                cell_text = re.sub(r"\s+", " ", text).strip()
+                span = getattr(self, "_colspan", 1)
+                self.current_row.append(cell_text)
+                if span > 1:
+                    self.current_row.extend([""] * (span - 1))
 
         def handle_data(self, data):
             if self.in_cell:
@@ -211,13 +225,15 @@ def _html_table_to_md(html_content: str, caption: str = "") -> str:
         return ""
     if not parser.rows:
         return ""
+    n_cols = max(len(r) for r in parser.rows)
     lines = []
     if caption:
         lines.append(caption)
     for i, row in enumerate(parser.rows):
-        lines.append("| " + " | ".join(row) + " |")
+        padded = list(row) + [""] * (n_cols - len(row))
+        lines.append("| " + " | ".join(padded) + " |")
         if i == 0:
-            lines.append("| " + " | ".join(["---"] * len(row)) + " |")
+            lines.append("| " + " | ".join(["---"] * n_cols) + " |")
     return "\n".join(lines) + "\n"
 
 
