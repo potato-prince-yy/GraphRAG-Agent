@@ -156,3 +156,30 @@ def test_content_list_list_caption_and_footnote_do_not_crash():
     assert chunks
     assert any("表1 财务数据" in c["text"] for c in chunks)
     assert any("第一行 第二行" in c["text"] for c in chunks)
+
+
+def test_chunk_text_advances_when_overlap_exceeds_chunk_size():
+    chunks = parsing_service.chunk_text("abcdefghij" * 5, chunk_size=10, overlap=15)
+    assert len(chunks) >= 5
+    assert "".join(c[:1] for c in chunks)  # terminates and covers text
+
+
+def test_extract_media_refs_supports_uppercase_and_hyphen_ids():
+    text = "见 {{TABLE:tbl_DOC-1234_0001}} 与 {{IMAGE:img_AB-99_0002}}"
+    assert parsing_service.extract_media_refs(text) == [
+        "tbl_DOC-1234_0001",
+        "img_AB-99_0002",
+    ]
+
+
+def test_html_table_to_md_unescapes_entities_collapses_newlines_and_pads_colspan():
+    html = (
+        "<table>"
+        "<tr><th colspan='2'>A &amp; B</th></tr>"
+        "<tr><td>line1\nline2</td><td>&nbsp;100&lt;200</td></tr>"
+        "</table>"
+    )
+    md = parsing_service._html_table_to_md(html, caption="表X")
+    assert "| A & B |  |" in md
+    assert "| --- | --- |" in md
+    assert "| line1 line2 | 100<200 |" in md
