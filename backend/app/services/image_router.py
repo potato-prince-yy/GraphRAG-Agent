@@ -55,8 +55,18 @@ class RouteDecision:
 def heuristic_route(caption: str, width: int, height: int) -> RouteDecision:
     """无 VLM Key 或 VLM 失败时的降级启发式路由。"""
     cap = caption or ""
-    if width and height and (
-        width < settings.IMAGE_MIN_SIDE_PX or height < settings.IMAGE_MIN_SIDE_PX
+    if (
+        isinstance(width, int)
+        and isinstance(height, int)
+        and not isinstance(width, bool)
+        and not isinstance(height, bool)
+        and width > 0
+        and height > 0
+        and (
+            width < settings.IMAGE_MIN_SIDE_PX
+            or height < settings.IMAGE_MIN_SIDE_PX
+            or width * height < settings.IMAGE_MIN_AREA_PX
+        )
     ):
         return RouteDecision(
             decision="skip",
@@ -156,7 +166,8 @@ async def route(
     mime: str = "image/png",
 ) -> RouteDecision:
     """主路径：单次 VLM 分类；无 Key/失败时启发式降级。"""
-    if not vlm_key:
+    clean_key = (vlm_key or "").strip() if isinstance(vlm_key, str) else ""
+    if not clean_key or not image_bytes:
         return heuristic_route(caption, width, height)
 
     prompt_parts = ["请判断这张图片应如何处理。"]
@@ -169,7 +180,7 @@ async def route(
     started = time.perf_counter()
     try:
         content, used_model = await vlm_client.vision_chat(
-            vlm_key,
+            clean_key,
             image_bytes=image_bytes,
             prompt=prompt,
             mime=mime,
