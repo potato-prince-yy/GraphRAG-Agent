@@ -49,10 +49,13 @@ async def kb_query(body: KBQARequest, user: User = Depends(get_current_user), db
 
 @router.get("/api/v1/qa/history")
 async def history(
-    kb_id: str | None = None, doc_id: str | None = None,
-    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+    kb_id: str | None = None,
+    doc_id: str | None = None,
+    limit: int = 100,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    records = await qa_service.get_history(db, user.user_id, kb_id, doc_id)
+    records = await qa_service.get_history(db, user.user_id, kb_id, doc_id, limit=limit)
     return Resp.ok([{
         "query_id": r.query_id, "doc_id": r.doc_id, "kb_id": r.kb_id,
         "question": r.question, "answer": r.answer,

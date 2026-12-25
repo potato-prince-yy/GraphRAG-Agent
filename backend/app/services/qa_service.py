@@ -399,7 +399,7 @@ async def qa_stream(db: AsyncSession, doc_id: str, question: str, user_id: str, 
 
     if mode_used == "kg_only":
         sources = []
-    record = QARecord(query_id=query_id, doc_id=doc_id, user_id=user_id, question=question,
+    record = QARecord(query_id=query_id, doc_id=doc_id, kb_id=doc.kb_id, user_id=user_id, question=question,
                       answer=full_answer, retrieval_mode=mode_used, retrieval_mode_used=mode_used,
                       input_tokens=usage["input_tokens"], output_tokens=usage["output_tokens"],
                       sources_json=json.dumps(sources, ensure_ascii=False))
@@ -455,7 +455,7 @@ async def qa_sync(db: AsyncSession, doc_id: str, question: str, user_id: str, re
     query_id = str(uuid.uuid4())
     if mode_used == "kg_only":
         sources = []
-    record = QARecord(query_id=query_id, doc_id=doc_id, user_id=user_id, question=question,
+    record = QARecord(query_id=query_id, doc_id=doc_id, kb_id=doc.kb_id, user_id=user_id, question=question,
                       answer=full_answer, retrieval_mode=mode_used, retrieval_mode_used=mode_used,
                       input_tokens=usage["input_tokens"], output_tokens=usage["output_tokens"],
                       sources_json=json.dumps(sources, ensure_ascii=False))
@@ -567,13 +567,22 @@ async def kb_qa_stream(db: AsyncSession, kb_id: str, doc_ids: list[str], questio
     }, ensure_ascii=False)
     yield f"event: done\ndata: {done_payload}\n\n"
 
-async def get_history(db: AsyncSession, user_id: str, kb_id: str | None = None, doc_id: str | None = None) -> list[QARecord]:
+async def get_history(
+    db: AsyncSession,
+    user_id: str,
+    kb_id: str | None = None,
+    doc_id: str | None = None,
+    limit: int = 100,
+) -> list[QARecord]:
+    kb_filter = (kb_id or "").strip()
+    doc_filter = (doc_id or "").strip()
+    safe_limit = max(1, min(limit, 100)) if isinstance(limit, int) and not isinstance(limit, bool) else 100
     q = select(QARecord).where(QARecord.user_id == user_id)
-    if kb_id:
-        q = q.where(QARecord.kb_id == kb_id)
-    if doc_id:
-        q = q.where(QARecord.doc_id == doc_id)
-    result = await db.execute(q.order_by(QARecord.created_at.desc()).limit(100))
+    if kb_filter:
+        q = q.where(QARecord.kb_id == kb_filter)
+    if doc_filter:
+        q = q.where(QARecord.doc_id == doc_filter)
+    result = await db.execute(q.order_by(QARecord.created_at.desc()).limit(safe_limit))
     return list(result.scalars().all())
 
 async def submit_feedback(db: AsyncSession, query_id: str, user_id: str, rating: str, comment: str | None = None) -> dict:
