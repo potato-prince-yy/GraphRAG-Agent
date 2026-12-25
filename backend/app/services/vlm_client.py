@@ -33,8 +33,11 @@ async def vision_chat(
     timeout: float = 60.0,
 ) -> tuple[str, str]:
     """OpenAI 兼容 vision chat。返回 (content, model)。日志禁止完整 base64。"""
-    if not api_key:
+    if not (api_key or "").strip():
         raise VlmError("缺少 OpenRouter API Key")
+    if not image_bytes:
+        raise VlmError("图片字节为空")
+    api_key = api_key.strip()
     model_name = model or settings.VLM_MODEL
     data_url = encode_image_data_url(image_bytes, mime=mime)
     messages: list[dict] = []
@@ -70,10 +73,21 @@ async def vision_chat(
     except httpx.HTTPError as exc:
         raise VlmError(f"VLM 请求失败: {exc}") from exc
 
+    if not isinstance(data, dict):
+        raise VlmError("VLM 响应格式异常")
+    if data.get("error"):
+        err = data["error"]
+        msg = err.get("message") if isinstance(err, dict) else str(err)
+        raise VlmError(f"VLM 错误: {msg}")
     choices = data.get("choices") or []
-    if not choices:
+    if not isinstance(choices, list) or not choices:
         raise VlmError("VLM 响应缺少 choices")
-    message = choices[0].get("message") or {}
+    first_choice = choices[0]
+    if not isinstance(first_choice, dict):
+        raise VlmError("VLM 响应 choices 格式异常")
+    message = first_choice.get("message")
+    if not isinstance(message, dict):
+        message = {}
     content = message.get("content") or ""
     if isinstance(content, list):
         # OpenRouter 有时返回 content parts
